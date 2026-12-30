@@ -1,19 +1,39 @@
-$PackUrl = "https://github.com/rixivee/british-cats-pack/releases/download/v1.0/cats_win.zip"
-$CacheDir = Join-Path $env:TEMP "british_cats_v1"
-$ZipPath  = Join-Path $env:TEMP "british_cats_v1.zip"
-
+$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-if (!(Test-Path (Join-Path $CacheDir "music.wav")) -or !(Test-Path (Join-Path $CacheDir "cat_0.jpg"))) {
+$PackUrl  = "https://github.com/rixivee/british-cats-pack/releases/download/v1.0/cats_win.zip"
+$CacheDir = Join-Path $env:TEMP "british_cats_v1"
+$ZipPath  = Join-Path $env:TEMP "british_cats_v1.zip"
+$WavPath  = Join-Path $CacheDir "music.wav"
+
+if (!(Test-Path $WavPath) -or !(Test-Path (Join-Path $CacheDir "cat_0.jpg"))) {
     New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
-    Invoke-WebRequest -Uri $PackUrl -OutFile $ZipPath -UseBasicParsing
-    Expand-Archive -Path $ZipPath -DestinationPath $CacheDir -Force
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source -fsSL $PackUrl -o $ZipPath
+        if ($LASTEXITCODE -ne 0) { throw "Download failed ($LASTEXITCODE)" }
+    } else {
+        $wc = New-Object System.Net.WebClient
+        $wc.DownloadFile($PackUrl, $ZipPath)
+        $wc.Dispose()
+    }
+
+    $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
+    if ($tar) {
+        & $tar.Source -xf $ZipPath -C $CacheDir
+        if ($LASTEXITCODE -ne 0) {
+            Expand-Archive -Path $ZipPath -DestinationPath $CacheDir -Force
+        }
+    } else {
+        Expand-Archive -Path $ZipPath -DestinationPath $CacheDir -Force
+    }
     Remove-Item $ZipPath -Force -ErrorAction SilentlyContinue
 }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type @"
+if (-not ("BCWin" -as [type])) {
+    Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 
@@ -35,21 +55,25 @@ public static class BCWin {
     }
 }
 "@
-
-$cats = @(Get-ChildItem -Path $CacheDir -Filter "cat_*.jpg" | Sort-Object Name | ForEach-Object {
-    $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
-    $ms = New-Object System.IO.MemoryStream(,$bytes)
-    [System.Drawing.Bitmap]::new($ms)
-})
-$wavPath = Join-Path $CacheDir "music.wav"
-
-if ($cats.Count -eq 0 -or !(Test-Path $wavPath)) {
-    throw "Failed to load assets from $CacheDir"
 }
 
 [BCWin]::MaxVolume()
-$player = New-Object System.Media.SoundPlayer($wavPath)
+$player = New-Object System.Media.SoundPlayer($WavPath)
 $player.PlayLooping()
+
+$streams = New-Object System.Collections.Generic.List[System.IO.MemoryStream]
+$cats = @(Get-ChildItem -Path $CacheDir -Filter "cat_*.jpg" | Sort-Object Name | ForEach-Object {
+    $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+    $ms = New-Object System.IO.MemoryStream(,$bytes)
+    $streams.Add($ms)
+    [System.Drawing.Bitmap]::new($ms)
+})
+
+if ($cats.Count -eq 0) {
+    $player.Stop()
+    $player.Dispose()
+    throw "No cat images found in $CacheDir"
+}
 
 $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $bmp = New-Object System.Drawing.Bitmap($vs.Width, $vs.Height)
@@ -74,7 +98,7 @@ $pic.Image = $bmp
 $form.Controls.Add($pic)
 
 $rng = New-Object System.Random
-$count = 0
+$script:count = 0
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 140
 $timer.Add_Tick({
@@ -83,6 +107,7 @@ $timer.Add_Tick({
         $g.Clear([System.Drawing.Color]::Magenta)
     }
     $src = $cats[$rng.Next($cats.Count)]
+    if ($src.Width -le 0) { return }
     $w = $rng.Next(170, 380)
     $h = [int]($w * $src.Height / $src.Width)
     $x = $rng.Next(0, $vs.Width)
@@ -115,4 +140,5 @@ try {
     $g.Dispose()
     $bmp.Dispose()
     $cats | ForEach-Object { $_.Dispose() }
+    $streams | ForEach-Object { $_.Dispose() }
 }
